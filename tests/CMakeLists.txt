@@ -946,6 +946,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/linux/kscreen_doctor_parser.cpp"
         LINK_LIBRARIES nlohmann_json::nlohmann_json)
     sunshine_register_component(NAME test_component_linux_wayland_workspace TEST_SOURCE unit/platform/linux/test_wayland_workspace.cpp)
+    sunshine_register_component(NAME test_component_linux_mutter_layout TEST_SOURCE unit/platform/linux/test_mutter_layout.cpp)
     sunshine_register_component(NAME test_component_linux_display_manifest TEST_SOURCE unit/platform/linux/test_display_manifest.cpp)
     sunshine_register_component(NAME test_component_linux_kwin_virtual_layout TEST_SOURCE unit/platform/linux/test_kwin_virtual_layout.cpp)
     sunshine_register_component(NAME test_component_linux_private_display_cleanup_policy TEST_SOURCE unit/platform/linux/test_private_display_cleanup_policy.cpp

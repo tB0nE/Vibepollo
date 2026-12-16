@@ -50,6 +50,9 @@
 #ifdef __APPLE__
   #include "platform/macos/display_layout.h"
 #endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_MUTTER)
+  #include "src/platform/linux/mutter_workspace.h"
+#endif
 #ifdef _WIN32
   #include <shobjidl.h>
 
@@ -348,6 +351,14 @@ int main(int argc, char *argv[]) {
     const auto modes = virtual_display_modes::parse(argc > 5 ? argv[5] : "", std::atoi(argv[2]));
     if (!modes) { std::fprintf(stderr, "Invalid virtual_modes\n"); return 1; }
     return platf::macos::capture_probe(argc > 4 ? argv[4] : "", std::atoi(argv[2]), argv[3], *modes);
+  }
+#endif
+#if defined(__linux__) && defined(SUNSHINE_BUILD_MUTTER)
+  if (argc >= 3 && argv[1] == "--meteor-gnome-virtual-probe"sv) {
+    // --meteor-gnome-virtual-probe <step>...: GNOME virtual monitors without a client.
+    // A step is N (N virtual monitors beside the desktop), vN (virtual only), either with
+    // :WxH,WxH sizes, or move:CONNECTOR=x,y;... to arrange monitors as GNOME Displays would.
+    return platf::mutter_virtual_probe(std::vector<std::string>(argv + 2, argv + argc));
   }
 #endif
 #ifdef _WIN32

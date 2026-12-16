@@ -4900,7 +4900,7 @@ namespace nvhttp {
       std::optional<std::string> prepare_virtual_outputs(const std::string &outputs, int count, int refresh_millihz, std::string &error, const virtual_display_modes::modes_t &modes = {}) {
   #ifdef SUNSHINE_BUILD_MUTTER
         if (gnome()) {
-          return platf::mutter_prepare_virtual_outputs(outputs, count, refresh_millihz, error);
+          return platf::mutter_prepare_virtual_outputs(outputs, count, refresh_millihz, error, modes);
         }
   #endif
         return platf::kwin_prepare_virtual_outputs(outputs, count, refresh_millihz, error, modes);
@@ -4909,7 +4909,7 @@ namespace nvhttp {
       std::optional<display_plan::plan_t> make_plan(const std::string &outputs, int virtual_count, const virtual_display_modes::modes_t &modes = {}) {
   #ifdef SUNSHINE_BUILD_MUTTER
         if (gnome()) {
-          return platf::mutter_make_plan(outputs, virtual_count);
+          return platf::mutter_make_plan(outputs, virtual_count, modes);
         }
   #endif
         return platf::kwin_available() ? platf::kwin_make_plan(outputs, virtual_count, modes) : std::nullopt;
@@ -4918,7 +4918,7 @@ namespace nvhttp {
       std::optional<platf::desktop_manifest_t> plan_manifest(const std::string &outputs, int count, bool virtual_only, const virtual_display_modes::modes_t &modes = {}) {
   #ifdef SUNSHINE_BUILD_MUTTER
         if (gnome()) {
-          return platf::mutter_plan_manifest(outputs, count, virtual_only);
+          return platf::mutter_plan_manifest(outputs, count, virtual_only, modes);
         }
   #endif
         return platf::kwin_plan_manifest(outputs, count, virtual_only, modes);
@@ -5038,7 +5038,8 @@ namespace nvhttp {
     /// Whether this host makes each virtual display at the size the client asks for.
     bool virtual_modes_supported() {
 #if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
-      return platf::kwin_available() && !linux_desktop::gnome();
+      // KDE Plasma and GNOME make each virtual monitor at its own size.
+      return platf::kwin_available() || linux_desktop::gnome();
 #elif defined(_WIN32)
       return std::getenv("METEOR_WINDOWS_MULTIMONITOR") != nullptr;
 #elif defined(__APPLE__)

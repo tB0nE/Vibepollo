@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,7 @@
 // local includes
 #include "graphics.h"
 #include "kwin_virtual_layout.h"
+#include "mutter_layout.h"
 #include "mutter_workspace.h"
 #include "pipewire.cpp"
 #include "pipewire_multi.cpp"
@@ -494,17 +496,25 @@ namespace mutter {
       return *instance;
     }
 
-    bool ensure(int count, int width, int height, int refresh_hz, std::string &error) {
+    /// Makes one monitor per size, in order. Monitors that already have their size stay, so the
+    /// windows on them and their place on the desktop do; from the first that differs, they're
+    /// made again (Mutter can't resize a virtual monitor).
+    bool ensure(std::vector<std::pair<int, int>> sizes, int refresh_hz, std::string &error) {
       std::lock_guard lock {mutex};
-      count = std::clamp(count, 0, platf::kwin_virtual::max_count);
-      std::vector<std::string> removed;
-      if (!monitors.empty() && (width != size_w || height != size_h || refresh_hz != size_hz)) {
-        for (const auto &m : monitors) {
-          removed.push_back(m->connector);
-        }
-        release_locked();
+      if (static_cast<int>(sizes.size()) > platf::kwin_virtual::max_count) {
+        sizes.resize(platf::kwin_virtual::max_count);
       }
-      while (static_cast<int>(monitors.size()) > count) {
+      const int count = static_cast<int>(sizes.size());
+      std::size_t keep = 0;
+      while (keep < monitors.size() && keep < sizes.size() && monitors[keep]->width == sizes[keep].first &&
+             monitors[keep]->height == sizes[keep].second && monitors[keep]->refresh_hz == refresh_hz) {
+        ++keep;
+      }
+      std::vector<std::string> removed;
+      if (keep < monitors.size()) {
+        remember_locked();
+      }
+      while (monitors.size() > keep) {
         removed.push_back(monitors.back()->connector);
         monitors.pop_back();
       }
@@ -512,12 +522,13 @@ namespace mutter {
       // the layout before then sees a monitor that is going away, and ApplyMonitorsConfig in that
       // window crashed gnome-shell 51 (meta_crtc_mode_get_info on the removed CRTC's mode).
       wait_until_removed(removed);
-      size_w = width;
-      size_h = height;
-      size_hz = refresh_hz;
       while (static_cast<int>(monitors.size()) < count) {
+        const auto [width, height] = sizes[monitors.size()];
         const auto before = current_state();
         auto entry = std::make_unique<entry_t>();
+        entry->width = width;
+        entry->height = height;
+        entry->refresh_hz = refresh_hz;
         if (!entry->session.record_virtual(error)) {
           return false;
         }
@@ -534,6 +545,11 @@ namespace mutter {
             });
             if (!known) {
               entry->connector = m.connector;
+              if (m.mode_width != width || m.mode_height != height) {
+                // The plan sizes the screen's tile as asked; a different mode is scaled into it.
+                BOOST_LOG(warning) << "[mutter] Virtual monitor "sv << m.connector << " is "sv << m.mode_width << 'x'
+                                   << m.mode_height << ", not the "sv << width << 'x' << height << " asked for"sv;
+              }
             }
           }
         }
@@ -543,8 +559,28 @@ namespace mutter {
         }
         monitors.push_back(std::move(entry));
       }
-      BOOST_LOG(info) << "[mutter] "sv << count << " virtual monitor(s) of "sv << width << 'x' << height << " at "sv << refresh_hz << " Hz"sv;
+      for (const auto &m : monitors) {
+        BOOST_LOG(info) << "[mutter] Virtual monitor "sv << m->connector << ": "sv << m->width << 'x' << m->height << " at "sv << refresh_hz << " Hz"sv;
+      }
+      BOOST_LOG(info) << "[mutter] "sv << count << " virtual monitor(s)"sv;
       return true;
+    }
+
+    /// Every monitor Mutter has, virtual ones with their slot in this session.
+    std::vector<platf::mutter_layout::monitor_t> annotate(const state_t &state) {
+      std::lock_guard lock {mutex};
+      return annotate_locked(state);
+    }
+
+    /// Records where the monitors stand now, before the virtual ones change (see mutter_layout.h).
+    void remember() {
+      std::lock_guard lock {mutex};
+      remember_locked();
+    }
+
+    platf::mutter_layout::memory_t memory() {
+      std::lock_guard lock {mutex};
+      return layout_memory;
     }
 
     std::vector<std::string> connectors() {
@@ -586,7 +622,31 @@ namespace mutter {
     struct entry_t {
       session_t session;
       std::string connector;
+      int width = 0, height = 0, refresh_hz = 0;
     };
+
+    std::vector<platf::mutter_layout::monitor_t> annotate_locked(const state_t &state) {
+      std::vector<platf::mutter_layout::monitor_t> out;
+      for (const auto &m : state.monitors) {
+        platf::mutter_layout::monitor_t item {m.connector, m.x, m.y, m.width, m.height, 0};
+        for (std::size_t i = 0; i < monitors.size(); ++i) {
+          if (monitors[i]->connector == m.connector) {
+            item.slot = static_cast<int>(i) + 1;
+          }
+        }
+        out.push_back(item);
+      }
+      return out;
+    }
+
+    void remember_locked() {
+      if (monitors.empty()) {
+        return;
+      }
+      if (const auto state = current_state()) {
+        platf::mutter_layout::remember(layout_memory, annotate_locked(*state));
+      }
+    }
 
     static void wait_until_removed(const std::vector<std::string> &connectors) {
       if (connectors.empty()) {
@@ -616,6 +676,7 @@ namespace mutter {
       source.width = width;
       source.height = height;
       source.max_framerate = refresh_hz;
+      source.exact_size = true;
       pipewire_multi::source_display_t consumer {source};
       ::video::config_t config {};
       config.width = width;
@@ -626,6 +687,7 @@ namespace mutter {
 
     void release_locked() {
       if (!monitors.empty()) {
+        remember_locked();
         BOOST_LOG(info) << "[mutter] Removing "sv << monitors.size() << " virtual monitor(s)"sv;
       }
       monitors.clear();
@@ -633,7 +695,7 @@ namespace mutter {
 
     std::mutex mutex;
     std::vector<std::unique_ptr<entry_t>> monitors;
-    int size_w = 0, size_h = 0, size_hz = 0;
+    platf::mutter_layout::memory_t layout_memory;
     std::atomic_uint64_t release_generation {0};
   };
 
@@ -678,7 +740,7 @@ namespace platf {
     return names;
   }
 
-  std::optional<display_plan::plan_t> mutter_make_plan(const std::string &outputs, int virtual_count) {
+  std::optional<display_plan::plan_t> mutter_make_plan(const std::string &outputs, int virtual_count, const virtual_display_modes::modes_t &modes) {
     const auto state = mutter::current_state();
     if (!state) {
       return std::nullopt;
@@ -691,10 +753,10 @@ namespace platf {
       }
     }
     const bool virtual_only = outputs == capture_outputs::virtual_only_token;
-    return display_plan::make(physical, virtual_only ? std::vector<std::string> {} : split_csv(outputs), virtual_count, virtual_only);
+    return display_plan::make(physical, virtual_only ? std::vector<std::string> {} : split_csv(outputs), virtual_count, virtual_only, modes);
   }
 
-  std::optional<std::string> mutter_prepare_virtual_outputs(const std::string &outputs, int count, int refresh_millihz, std::string &error) {
+  std::optional<std::string> mutter_prepare_virtual_outputs(const std::string &outputs, int count, int refresh_millihz, std::string &error, const virtual_display_modes::modes_t &modes) {
     auto &owner = mutter::virtual_owner_t::get();
     owner.cancel_scheduled_release();
     const bool virtual_only = outputs == capture_outputs::virtual_only_token;
@@ -711,28 +773,51 @@ namespace platf {
     }
     // Sized like the main monitor, as display_plan sizes virtual screens.
     const auto physical = mutter::descriptors(*state, owner.connectors());
-    const auto layout = kwin_virtual::plan(physical, virtual_only ? std::vector<std::string> {} : split_csv(outputs), count, virtual_only, error, true);
+    const auto layout = kwin_virtual::plan(physical, virtual_only ? std::vector<std::string> {} : split_csv(outputs), count, virtual_only, error, true, modes);
     if (!layout) {
       return std::nullopt;
     }
-    const auto row = std::find_if(layout->outputs.begin(), layout->outputs.end(), [](const auto &out) {
-      return out.is_virtual;
-    });
+    std::vector<std::pair<int, int>> sizes;
+    for (const auto &out : layout->outputs) {
+      if (out.is_virtual) {
+        sizes.emplace_back(out.width, out.height);
+      }
+    }
     const int hz = std::max(60, (refresh_millihz + 500) / 1000);
-    if (row == layout->outputs.end() || !owner.ensure(count, row->width, row->height, hz, error)) {
+    // Before anything changes: Mutter lays a new monitor set out in a row, losing the user's
+    // arrangement, which is put back below (#126).
+    owner.remember();
+    if (sizes.empty() || !owner.ensure(sizes, hz, error)) {
       return std::nullopt;
     }
-    // Put the monitors where the layout wants them (Mutter adds them at the right edge already).
     const auto connectors = owner.connectors();
     std::vector<std::pair<std::string, std::pair<int, int>>> positions;
+    std::map<int, platf::mutter_layout::position_t> planned;
     int index = 0;
     for (const auto &out : layout->outputs) {
       if (out.is_virtual && index < static_cast<int>(connectors.size())) {
+        planned[index + 1] = {out.x, out.y};
         positions.push_back({connectors[index++], {out.x, out.y}});
       }
     }
     std::string place_error;
-    if (!mutter::place(positions, place_error)) {
+    bool placed = false;
+    if (const auto now = mutter::current_state()) {
+      if (const auto restored = platf::mutter_layout::restore(owner.memory(), owner.annotate(*now), planned)) {
+        std::vector<std::pair<std::string, std::pair<int, int>>> kept;
+        for (const auto &m : *restored) {
+          kept.push_back({m.connector, {m.x, m.y}});
+        }
+        placed = mutter::place(kept, place_error);
+        if (placed) {
+          BOOST_LOG(info) << "[mutter] Kept the desktop arrangement for "sv << kept.size() << " monitors"sv;
+        } else {
+          BOOST_LOG(warning) << "[mutter] Couldn't keep the desktop arrangement: "sv << place_error;
+        }
+      }
+    }
+    // Otherwise where the layout wants them (Mutter adds them at the right edge already).
+    if (!placed && !mutter::place(positions, place_error)) {
       BOOST_LOG(warning) << "[mutter] Couldn't place the virtual monitors: "sv << place_error;
     }
     std::vector<std::string> selected = virtual_only ? std::vector<std::string> {} : split_csv(outputs);
@@ -803,8 +888,8 @@ namespace platf {
     }
   }  // namespace
 
-  std::optional<desktop_manifest_t> mutter_plan_manifest(const std::string &outputs, int count, bool virtual_only) {
-    const auto plan = mutter_make_plan(virtual_only ? std::string {capture_outputs::virtual_only_token} : outputs, count);
+  std::optional<desktop_manifest_t> mutter_plan_manifest(const std::string &outputs, int count, bool virtual_only, const virtual_display_modes::modes_t &modes) {
+    const auto plan = mutter_make_plan(virtual_only ? std::string {capture_outputs::virtual_only_token} : outputs, count, modes);
     return plan ? mutter_manifest(*plan) : std::nullopt;
   }
 
@@ -815,6 +900,80 @@ namespace platf {
 
   void mutter_release_virtual_outputs() {
     mutter::virtual_owner_t::get().release();
+  }
+
+  int mutter_virtual_probe(const std::vector<std::string> &steps) {
+    // As platform init() does; the probe runs before it.
+    if (std::getenv("WAYLAND_DISPLAY")) {
+      window_system = window_system_e::WAYLAND;
+    }
+    if (!mutter::available()) {
+      std::fprintf(stderr, "Mutter's ScreenCast isn't on the session bus (GNOME on Wayland only)\n");
+      return 1;
+    }
+    pw_init(nullptr, nullptr);
+    const auto print_monitors = [] {
+      const auto state = mutter::current_state();
+      if (!state) {
+        std::printf("  (can't read Mutter's monitors)\n");
+        return;
+      }
+      const auto virtuals = mutter::virtual_owner_t::get().connectors();
+      for (const auto &m : state->monitors) {
+        const auto slot = std::find(virtuals.begin(), virtuals.end(), m.connector);
+        std::printf("  monitor=%s at=%d,%d logical=%dx%d mode=%dx%d%s\n", m.connector.c_str(), m.x, m.y, m.width, m.height,
+                    m.mode_width, m.mode_height, slot == virtuals.end() ? "" : (" virtual=" + std::to_string(slot - virtuals.begin() + 1)).c_str());
+      }
+    };
+    for (const auto &step : steps) {
+      std::printf("step %s\n", step.c_str());
+      if (step.rfind("move:", 0) == 0) {
+        // move:CONNECTOR=x,y;CONNECTOR=x,y - as a user would arrange them in GNOME Displays.
+        std::vector<std::pair<std::string, std::pair<int, int>>> positions;
+        const std::string rest = step.substr(5);
+        std::size_t start = 0;
+        while (start < rest.size()) {
+          const auto end = std::min(rest.find(';', start), rest.size());
+          const auto entry = rest.substr(start, end - start);
+          const auto eq = entry.find('='), comma = entry.find(',');
+          if (eq != std::string::npos && comma != std::string::npos && comma > eq) {
+            positions.push_back({entry.substr(0, eq), {std::atoi(entry.substr(eq + 1, comma - eq - 1).c_str()), std::atoi(entry.substr(comma + 1).c_str())}});
+          }
+          start = end + 1;
+        }
+        std::string error;
+        if (!mutter::place(positions, error)) {
+          std::printf("  move failed: %s\n", error.c_str());
+        }
+      } else {
+        // N, vN (virtual only), optionally :WxH,WxH (virtual_modes).
+        std::string spec = step;
+        std::string modes_text;
+        if (const auto colon = spec.find(':'); colon != std::string::npos) {
+          modes_text = spec.substr(colon + 1);
+          spec = spec.substr(0, colon);
+        }
+        const bool virtual_only = !spec.empty() && spec[0] == 'v';
+        const int count = std::atoi(virtual_only ? spec.c_str() + 1 : spec.c_str());
+        const auto modes = virtual_display_modes::parse(modes_text, count);
+        if (!modes) {
+          std::fprintf(stderr, "Invalid sizes in %s\n", step.c_str());
+          return 1;
+        }
+        std::string error;
+        const auto selected = mutter_prepare_virtual_outputs(virtual_only ? std::string {capture_outputs::virtual_only_token} : std::string {},
+                                                             count, 60000, error, *modes);
+        if (!selected) {
+          std::printf("  failed: %s\n", error.c_str());
+        } else {
+          std::printf("  captures=[%s]\n", selected->c_str());
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(700));
+      print_monitors();
+    }
+    mutter::virtual_owner_t::get().release();
+    return 0;
   }
 
   void mutter_schedule_virtual_outputs_release(std::chrono::seconds delay) {
