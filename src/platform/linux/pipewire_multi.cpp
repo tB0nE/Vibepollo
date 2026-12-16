@@ -53,6 +53,8 @@ namespace pipewire_multi {
     }
     /// Ask for exactly this maximum rate (see add_framerate_parameters()); 0 for any.
     int max_framerate = 0;
+    /// Ask for exactly width x height, for a stream whose negotiation sets a new monitor's size.
+    bool exact_size = false;
     /// The session's primary screen: Meteor's host depth crops to it (see publish_primary_region()).
     bool is_primary = false;
   };
@@ -102,6 +104,7 @@ namespace pipewire_multi {
       if (source.max_framerate > 0) {
         pipewire.set_fixed_max_framerate(source.max_framerate);
       }
+      pipewire.set_exact_size(source.exact_size);
       return 0;
     }
 
