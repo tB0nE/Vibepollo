@@ -228,6 +228,7 @@ namespace rtsp_stream {
     snapshot->prefer_sdr_10bit = prefer_sdr_10bit;
     snapshot->force_sdr = force_sdr;
     snapshot->client_vrr_requested = client_vrr_requested;
+    snapshot->virtual_refresh_hz = virtual_refresh_hz;
     snapshot->perm = perm;
     snapshot->fps = fps;
     // Copied, not moved: the io_context thread still owns the original session.
@@ -2419,6 +2420,7 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = (int) util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
       config.monitor.vrr_low_latency = session->client_vrr_requested;
+      config.monitor.virtual_display_fixed_refresh_millihz = rtsp_stream::virtual_display_fixed_refresh_millihz(*session);
 
       if (config::video.limit_framerate) {
         config.monitor.encodingFramerate = session->fps;

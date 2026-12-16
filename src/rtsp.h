@@ -175,6 +175,9 @@ namespace rtsp_stream {
     /// Client-requested size of each virtual display (`virtual_modes=` on /launch); 0x0 or
     /// missing entries match the primary physical monitor.
     virtual_display_modes::modes_t virtual_modes;
+    /// Client-requested refresh of each virtual display in hertz (`virtual_modes=WxH@HZ`);
+    /// empty, or 0 for a display, keeps the host's own choice.
+    std::vector<int> virtual_refresh_hz;
 
     /// @brief Pre-virtual-display device refresh rates captured before VD creation.
     /// Maps device_id to {numerator, denominator} of the original refresh rate.
@@ -314,6 +317,15 @@ namespace rtsp_stream {
 
   inline int saturating_refresh_fps(int fps, int multiplier) {
     return framegen::saturating_refresh_fps(fps, multiplier);
+  }
+
+  /// The fixed refresh the session's first virtual display runs at: the one the client asked
+  /// for (`virtual_modes=WxH@HZ`), else the host's configured one; 0 when neither fixes it.
+  inline std::uint32_t virtual_display_fixed_refresh_millihz(const launch_session_t &session) {
+    if (const int hz = virtual_display_modes::refresh(session.virtual_refresh_hz, 0); hz > 0) {
+      return static_cast<std::uint32_t>(hz) * 1000u;
+    }
+    return config::frame_limiter.fixed_virtual_display_refresh_millihz(session.client_vrr_requested);
   }
 
   inline framegen::stream_start_policy_t make_framegen_stream_start_policy(

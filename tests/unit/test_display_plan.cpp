@@ -147,3 +147,26 @@ TEST(DisplayPlan, Four1080pTilesFitH264Grid) {
   auto p=display_plan::make({{"DP-1",0,0,1920,1080,true}}, {},3,false);
   ASSERT_TRUE(p);EXPECT_EQ(p->frame_width,3840);EXPECT_EQ(p->frame_height,2160);
 }
+
+TEST(DisplayPlan, VirtualModesCarryAnOptionalRefresh) {
+  using namespace virtual_display_modes;
+  auto modes = parse("0x0@240,1920x1080,2560x1440@1000", 3);
+  ASSERT_TRUE(modes);
+  EXPECT_EQ((*modes)[0], std::make_pair(0, 0));
+  EXPECT_EQ((*modes)[2], std::make_pair(2560, 1440));
+  const auto rates = refreshes("0x0@240,1920x1080,2560x1440@1000", 3);
+  ASSERT_EQ(rates.size(), 3u);
+  EXPECT_EQ(refresh(rates, 0), 240);
+  EXPECT_EQ(refresh(rates, 1), 0);
+  EXPECT_EQ(refresh(rates, 2), 1000);
+  EXPECT_EQ(refresh(rates, 3), 0);
+  EXPECT_TRUE(refreshes("1920x1080,0x0", 2).empty());
+  EXPECT_TRUE(has_refresh("0x0@360"));
+  EXPECT_FALSE(has_refresh("0x0"));
+  EXPECT_FALSE(parse("0x0@", 1));
+  EXPECT_FALSE(parse("0x0@23", 1));
+  EXPECT_FALSE(parse("0x0@1001", 1));
+  EXPECT_FALSE(parse("0x0@240hz", 1));
+  EXPECT_FALSE(parse("0x0@240", 2));
+  EXPECT_TRUE(refreshes("0x0@240", 2).empty());
+}

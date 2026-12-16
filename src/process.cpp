@@ -1876,7 +1876,7 @@ namespace proc {
       false,
       config::frame_limiter.virtual_display_limiter_enabled(),
       config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-      config::frame_limiter.fixed_virtual_display_refresh_millihz(launch_session->client_vrr_requested)
+      rtsp_stream::virtual_display_fixed_refresh_millihz(*launch_session)
     );
     const auto mangohud_policy = platf::mangohud::make_launch_policy(
       config::frame_limiter.provider,
@@ -2305,7 +2305,7 @@ namespace proc {
           platf::dxgi::should_use_wgc_default(),
           config::frame_limiter.virtual_display_limiter_enabled(),
           config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-          config::frame_limiter.fixed_virtual_display_refresh_millihz(launch_session->client_vrr_requested)
+          rtsp_stream::virtual_display_fixed_refresh_millihz(*launch_session)
         );
         platf::frame_limiter_prepare_launch(warmup_policy);
       }

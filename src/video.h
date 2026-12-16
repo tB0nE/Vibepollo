@@ -81,6 +81,8 @@ namespace video {
     // Opt into the smallest supported host-side queues for a launch-qualified VRR
     // session. This remains false for clients that do not negotiate the mode.
     bool vrr_low_latency = false;
+    // The first virtual display's fixed refresh (client request or host config); 0 when none.
+    std::uint32_t virtual_display_fixed_refresh_millihz = 0;
     // Original client-requested wire-bandwidth budget in Kbps, before Sunshine
     // subtracts FEC/audio/control overhead from `bitrate` for the encoder.
     // Same as `bitrate` for clients that don't send maximumBitrateKbps.

@@ -1142,7 +1142,7 @@ namespace nvhttp {
         .auto_capture_uses_wgc = platf::dxgi::should_use_wgc_default(),
         .auto_virtual_framegen_limiter = config::frame_limiter.virtual_display_limiter_enabled(),
         .virtual_display_refresh_multiplier = config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-        .virtual_display_fixed_refresh_millihz = config::frame_limiter.fixed_virtual_display_refresh_millihz(launch_session.client_vrr_requested),
+        .virtual_display_fixed_refresh_millihz = rtsp_stream::virtual_display_fixed_refresh_millihz(launch_session),
       });
     }
 
@@ -2032,6 +2032,9 @@ namespace nvhttp {
               recovery_params.height = static_cast<uint32_t>(h);
               BOOST_LOG(info) << "Virtual display 1 sized as requested: " << w << 'x' << h;
             }
+            if (const int hz = virtual_display_modes::refresh(launch_session->virtual_refresh_hz, 0); hz > 0) {
+              BOOST_LOG(info) << "Virtual display 1 refresh as requested: " << hz << " Hz";
+            }
           }
           VDISPLAY::setWatchdogFeedingEnabled(true);
           const char *hdr_profile = launch_session->hdr_profile ? launch_session->hdr_profile->c_str() : nullptr;
@@ -2107,6 +2110,19 @@ namespace nvhttp {
             // driver treats it as a separate monitor, and preserve_peer_displays keeps the
             // creation of one from tearing down the others.
             launch_session->extra_virtual_display_device_ids.clear();
+            // An extra display the client names no refresh for gets the host's own choice,
+            // even when the client fixed the first display's (virtual_modes=WxH@HZ).
+            auto extra_default_params = recovery_params;
+            if (launch_session->extra_virtual_displays > 0 &&
+                virtual_display_modes::refresh(launch_session->virtual_refresh_hz, 0) > 0) {
+              // Resolve the policy without the request, then restore the session's own.
+              auto requested_refresh = std::move(launch_session->virtual_refresh_hz);
+              launch_session->virtual_refresh_hz.clear();
+              apply_rtsp_framegen_refresh_policy(*launch_session, true, false);
+              extra_default_params = make_rtsp_virtual_display_recovery_params(*launch_session, virtual_display_guid, display_uuid_source, client_label);
+              launch_session->virtual_refresh_hz = std::move(requested_refresh);
+              apply_rtsp_framegen_refresh_policy(*launch_session, true, false);
+            }
             for (int extra = 1; extra <= launch_session->extra_virtual_displays; ++extra) {
               const std::string extra_uid = display_uuid_source + "#vd" + std::to_string(extra + 1);
               const auto extra_uuid = VDISPLAY::virtualDisplayUuidFromStableId(extra_uid);
@@ -2116,17 +2132,27 @@ namespace nvhttp {
               const auto [extra_w, extra_h] = virtual_display_modes::size(
                 launch_session->virtual_modes, extra, (int) recovery_params.width, (int) recovery_params.height
               );
+              uint32_t extra_fps = extra_default_params.fps;
+              uint32_t extra_base_millihz = extra_default_params.base_fps_millihz;
+              bool extra_framegen_refresh = extra_default_params.framegen_refresh_active;
+              int extra_refresh_multiplier = extra_default_params.framegen_refresh_multiplier;
+              if (const int hz = virtual_display_modes::refresh(launch_session->virtual_refresh_hz, extra); hz > 0) {
+                extra_fps = extra_base_millihz = static_cast<uint32_t>(hz) * 1000u;
+                extra_framegen_refresh = false;
+                extra_refresh_multiplier = 1;
+                BOOST_LOG(info) << "Virtual display " << (extra + 1) << " refresh as requested: " << hz << " Hz";
+              }
               auto extra_info = VDISPLAY::createVirtualDisplay(
                 extra_uid.c_str(),
                 extra_label.c_str(),
                 hdr_profile,
                 static_cast<uint32_t>(extra_w),
                 static_cast<uint32_t>(extra_h),
-                recovery_params.fps,
+                extra_fps,
                 extra_guid,
-                recovery_params.base_fps_millihz,
-                recovery_params.framegen_refresh_active,
-                recovery_params.framegen_refresh_multiplier,
+                extra_base_millihz,
+                extra_framegen_refresh,
+                extra_refresh_multiplier,
                 recovery_params.hdr_requested,
                 false,
                 !shared_mode,
@@ -5023,6 +5049,17 @@ namespace nvhttp {
 #endif
     }
 
+    /// Whether this host runs each virtual display at the refresh the client asks for
+    /// (`virtual_modes=WxH@HZ`). Windows only: KWin's virtual outputs take no refresh, and
+    /// macOS's high rates are untested.
+    bool virtual_refresh_supported() {
+#if defined(_WIN32)
+      return virtual_modes_supported();
+#else
+      return false;
+#endif
+    }
+
     /// The virtual display sizes a request asks for (empty when it names none), or nothing
     /// when they are malformed or this host can't make them.
     std::optional<virtual_display_modes::modes_t> requested_virtual_modes(const args_t &args) {
@@ -5030,7 +5067,7 @@ namespace nvhttp {
       if (text.empty()) {
         return virtual_display_modes::modes_t {};
       }
-      if (!virtual_modes_supported()) {
+      if (!virtual_modes_supported() || (virtual_display_modes::has_refresh(text) && !virtual_refresh_supported())) {
         return std::nullopt;
       }
       auto modes = virtual_display_modes::parse(text, requested_virtual_count(args));
@@ -5887,6 +5924,7 @@ launch_session->exact_target_hold.reset();
       const auto plan_request = requested_outputs;
       if (const auto modes = requested_virtual_modes(args)) {
         launch_session->virtual_modes = *modes;
+        launch_session->virtual_refresh_hz = virtual_display_modes::refreshes(get_arg(args, "virtual_modes", ""), requested_virtual_count(args));
       } else {
         tree.put("root.<xmlattr>.status_code", 400);
         tree.put("root.<xmlattr>.status_message", "Invalid or unsupported custom virtual monitor sizes");
@@ -6627,6 +6665,7 @@ launch_session->exact_target_hold.reset();
       const auto plan_request = requested_outputs;
       if (const auto modes = requested_virtual_modes(args)) {
         launch_session->virtual_modes = *modes;
+        launch_session->virtual_refresh_hz = virtual_display_modes::refreshes(get_arg(args, "virtual_modes", ""), requested_virtual_count(args));
       } else {
         tree.put("root.<xmlattr>.status_code", 400);
         tree.put("root.<xmlattr>.status_message", "Invalid or unsupported custom virtual monitor sizes");
@@ -7593,6 +7632,7 @@ launch_session->exact_target_hold.reset();
     output["version"] = 1;
     output["source"] = "host_manifest";
     output["virtual_modes_supported"] = virtual_modes_supported();
+    output["virtual_refresh_supported"] = virtual_refresh_supported();
     output["frame_size"] = {0, 0};
     output["desktop_bounds"] = {0, 0, 0, 0};
     output["monitors"] = nlohmann::json::array();
