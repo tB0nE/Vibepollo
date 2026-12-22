@@ -531,6 +531,47 @@ TEST(DisplayHelperV2ApplyOperation, FreshPhysicalBaselinePreventsCachedSettingsF
   EXPECT_LT(reset, settings);
 }
 
+TEST(DisplayHelperV2ApplyOperation, VerifyOnlyRetainsRecreatedVirtualDisplaysAndDurableSnapshot) {
+  FakeClock clock;
+  FakeDisplaySettings display;
+  const display_device::ActiveTopology live {{"PHYSICAL"}, {"NEW_VIRTUAL"}, {"SECOND_VIRTUAL"}};
+  display.topology = live;
+  display.cached_settings_topology = display_device::ActiveTopology {{"PHYSICAL"}, {"OLD_VIRTUAL"}};
+  display.enumerated_devices = {make_active_device("PHYSICAL"), make_active_device("NEW_VIRTUAL"), make_active_device("SECOND_VIRTUAL")};
+  display.snapshot.m_topology = {{"PHYSICAL"}};
+  display_helper::v2::ApplyOperation operation(display, clock);
+  display_helper::v2::ApplyRequest request;
+  request.configuration = display_device::SingleDisplayConfiguration {};
+  request.configuration->m_device_id = "NEW_VIRTUAL";
+  request.configuration->m_device_prep = display_device::SingleDisplayConfiguration::DevicePreparation::VerifyOnly;
+  display_helper::v2::CancellationSource source;
+  EXPECT_EQ(operation.run(request, source.token()).status, display_helper::v2::ApplyStatus::Ok);
+  EXPECT_EQ(display.topology, live);
+  EXPECT_EQ(display.reset_settings_calls, 1);
+  EXPECT_EQ(display.apply_topology_calls, 0);
+  EXPECT_EQ(display.snapshot.m_topology, (display_device::ActiveTopology {{"PHYSICAL"}}));
+  EXPECT_EQ(display.apply_snapshot_calls, 0);
+}
+
+TEST(DisplayHelperV2ApplyOperation, VerifyOnlyResetFailureDoesNotApplyStaleTopology) {
+  FakeClock clock;
+  FakeDisplaySettings display;
+  display.topology = {{"PHYSICAL"}, {"NEW_VIRTUAL"}};
+  const auto before = display.topology;
+  display.cached_settings_topology = display_device::ActiveTopology {{"PHYSICAL"}, {"OLD_VIRTUAL"}};
+  display.enumerated_devices = {make_active_device("NEW_VIRTUAL")};
+  display.reset_settings_result = false;
+  display_helper::v2::ApplyOperation operation(display, clock);
+  display_helper::v2::ApplyRequest request;
+  request.configuration = display_device::SingleDisplayConfiguration {};
+  request.configuration->m_device_id = "NEW_VIRTUAL";
+  request.configuration->m_device_prep = display_device::SingleDisplayConfiguration::DevicePreparation::VerifyOnly;
+  display_helper::v2::CancellationSource source;
+  EXPECT_EQ(operation.run(request, source.token()).status, display_helper::v2::ApplyStatus::Fatal);
+  EXPECT_EQ(display.topology, before);
+  EXPECT_EQ(display.apply_calls, 0);
+}
+
 TEST(DisplayHelperV2ApplyOperation, FailedPhysicalBaselineRefreshLeavesTopologyUnchanged) {
   FakeClock clock;
   FakeDisplaySettings display;

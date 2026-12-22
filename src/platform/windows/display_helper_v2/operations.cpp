@@ -422,13 +422,17 @@ namespace display_helper::v2 {
       }
     }
 
-    if (request.refresh_settings_baseline && request.topology &&
-        request.configuration->m_device_prep != SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay) {
+    const bool verify_live_topology = !exclusive &&
+      request.configuration->m_device_prep == SingleDisplayConfiguration::DevicePreparation::VerifyOnly;
+    if (verify_live_topology || (request.refresh_settings_baseline && request.topology &&
+        request.configuration->m_device_prep != SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay)) {
       // A staged live topology cannot override SettingsManager's cached initial
-      // topology. Reset only that transaction; durable restore snapshots belong
+      // topology. VerifyOnly must also use the live topology: a recreated virtual
+      // target must not be retired by an older settings transaction.
+      // Reset only that transaction; durable restore snapshots belong
       // to the separate snapshot store and must retain the session baseline.
       if (!display_.reset_staged_apply_state()) {
-        BOOST_LOG(error) << "Display helper v2: could not refresh the enlarged physical settings baseline.";
+        BOOST_LOG(error) << "Display helper v2: could not refresh the live settings baseline.";
         outcome.status = ApplyStatus::Fatal;
         return outcome;
       }
