@@ -1,5 +1,6 @@
 #include "src/platform/windows/display_helper_borrow_native.h"
 #include "src/platform/windows/display_helper_v2/enumeration_status.h"
+#include "src/platform/windows/display_helper_v2/desktop_primary_guard.h"
 #include "src/platform/windows/display_helper_v2/win_display_settings.h"
 
 #include "src/logging.h"
@@ -116,7 +117,32 @@ namespace display_helper::v2 {
     std::lock_guard lock(settings_mutex_);
     display_device::DisplayRecoveryBehaviorGuard recovery_guard(display_device::DisplayRecoveryBehavior::Skip);
     try {
+      // Only EnsurePrimary and EnsureOnlyDisplay are meant to change the Windows primary.
+      using Prep = SingleDisplayConfiguration::DevicePreparation;
+      const bool keeps_primary = config.m_device_prep != Prep::EnsurePrimary && config.m_device_prep != Prep::EnsureOnlyDisplay;
+      const auto desktop_before = keeps_primary ?
+                                    primary_guard::from_devices(display_device_->enumAvailableDevices(display_device::DeviceEnumerationDetail::Minimal)) :
+                                    primary_guard::desktop_t {};
       const auto status = map_apply_result(settings_manager_->applySettings(config));
+      if (status == ApplyStatus::Ok && keeps_primary) {
+        const auto restored = primary_guard::restore(desktop_before, {
+          .enumerate = [this]() {
+            return display_device_->enumAvailableDevices(display_device::DeviceEnumerationDetail::Minimal);
+          },
+          .set_primary = [this](const std::string &id) {
+            return display_device_->setAsPrimary(id);
+          },
+          .set_origin = [this](const std::string &id, const display_device::Point &origin) {
+            return display_device_->setDisplayOrigin(id, origin);
+          },
+        });
+        if (restored.moved) {
+          BOOST_LOG(warning) << "Display helper: the apply moved the Windows primary from " << desktop_before.primary
+                             << " to " << restored.moved_to << "; restored=" << restored.primary_restored
+                             << " origins_restored=" << restored.origins_restored
+                             << " origins_failed=" << restored.origins_failed;
+        }
+      }
       if (status == ApplyStatus::Ok && !config.m_device_id.empty()) {
         // Keep only state verified from the active desktop after a successful
         // full transaction. The recovery lane can use this if the request did

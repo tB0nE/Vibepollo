@@ -137,6 +137,7 @@ add_executable(sunshine_display_helper
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/snapshot_codec.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/snapshot_file_storage.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/state_machine.cpp
+        ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/desktop_primary_guard.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_display_settings.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_event_pump.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_platform_workarounds.cpp
