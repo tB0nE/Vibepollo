@@ -8,6 +8,7 @@
 #include <atomic>
 #include <future>
 #include <gtest/gtest.h>
+#include <stdexcept>
 #include <thread>
 
 namespace {
@@ -675,4 +676,55 @@ TEST(ThreadSafeQueueTests, StopWakesTimedConsumerAndReadinessWaiter) {
   EXPECT_EQ(waiter.wait_for(1s), std::future_status::ready);
   EXPECT_FALSE(consumer.get());
   EXPECT_FALSE(waiter.get());
+}
+
+TEST(ThreadSafeSharedTests, FailedStartupReleasesResourcesBeforeRetry) {
+  struct context_t { std::shared_ptr<int> resource; };
+  std::weak_ptr<int> resource;
+  int attempts = 0;
+  int shutdowns = 0;
+  auto shared = safe::make_shared<context_t>(
+    [&](context_t &ctx) {
+      EXPECT_TRUE(resource.expired());
+      ctx.resource = std::make_shared<int>(42);
+      resource = ctx.resource;
+      return ++attempts == 1 ? -1 : 0;
+    },
+    [&](context_t &) { ++shutdowns; }
+  );
+  EXPECT_FALSE(shared.ref());
+  EXPECT_TRUE(resource.expired());
+  EXPECT_FALSE(shared.try_ref());
+  EXPECT_EQ(shutdowns, 0); // Full shutdown requires a successful startup.
+  {
+    auto ref = shared.ref();
+    ASSERT_TRUE(ref);
+    EXPECT_FALSE(resource.expired());
+    auto alias = shared.try_ref();
+    ASSERT_TRUE(alias);
+  }
+  EXPECT_TRUE(resource.expired());
+  EXPECT_EQ(attempts, 2);
+  EXPECT_EQ(shutdowns, 1);
+}
+
+TEST(ThreadSafeSharedTests, ThrowingStartupReleasesResourcesAndRemainsIdle) {
+  struct context_t { std::shared_ptr<int> resource; };
+  std::weak_ptr<int> resource;
+  int shutdowns = 0;
+  auto shared = safe::make_shared<context_t>(
+    [&](context_t &ctx) -> int {
+      EXPECT_TRUE(resource.expired());
+      ctx.resource = std::make_shared<int>(42);
+      resource = ctx.resource;
+      throw std::runtime_error("startup failed");
+    },
+    [&](context_t &) { ++shutdowns; }
+  );
+  EXPECT_THROW(static_cast<void>(shared.ref()), std::runtime_error);
+  EXPECT_TRUE(resource.expired());
+  EXPECT_FALSE(shared.try_ref());
+  EXPECT_THROW(static_cast<void>(shared.ref()), std::runtime_error);
+  EXPECT_TRUE(resource.expired());
+  EXPECT_EQ(shutdowns, 0);
 }

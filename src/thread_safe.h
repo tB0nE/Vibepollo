@@ -714,10 +714,15 @@ namespace safe {
       std::lock_guard lg {_lock};
 
       if (!_count) {
-        new (_object_buf.data()) element_type;
-        if (_construct(*reinterpret_cast<element_type *>(_object_buf.data()))) {
+        auto *object = new (_object_buf.data()) element_type;
+        // A failed startup never acquires a reference, so release() will not
+        // destroy it. Release RAII resources before a retry constructs over
+        // this storage (notably ENet and UDP sockets after a partial bind).
+        auto rollback = util::fail_guard([object] { object->~element_type(); });
+        if (_construct(*object)) {
           return ptr_t {nullptr};
         }
+        rollback.disable();
       }
 
       ++_count;
